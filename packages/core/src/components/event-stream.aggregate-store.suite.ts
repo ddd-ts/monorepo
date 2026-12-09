@@ -5,6 +5,7 @@ import { On } from "../decorators/handlers";
 import { EventId } from "./event-id";
 import { SerializerRegistry } from "./serializer-registry";
 import { TransactionPerformer } from "./transaction";
+import { ConcurrencyError } from "./concurrency-error";
 import type { ISerializer } from "../interfaces/serializer";
 import type { Store } from "../interfaces/store";
 import type { IIdentifiable } from "../interfaces/identifiable";
@@ -356,5 +357,80 @@ export function EventStreamAggregateStoreSuite(config: {
     expect(indices).toEqual([1, 2]);
 
     expect(eventBus.events.length).toBe(2);
+  });
+  it("raises a ConcurrencyError when a write in a transaction loses the race", async () => {
+    const accountStore = config.getAggregateStore(Account, registry);
+    const account = Account.open();
+    await accountStore.save(account);
+
+    const first = await accountStore.load(account.id);
+    const second = await accountStore.load(account.id);
+    first!.deposit(1);
+    second!.deposit(2);
+    await accountStore.save(first!);
+
+    const losing = config.transaction.perform(async (trx) => {
+      await accountStore.save(second!, trx);
+    });
+
+    await expect(losing).rejects.toBeInstanceOf(ConcurrencyError);
+    const fresh = await accountStore.load(account.id);
+    expect(fresh!.balance).toBe(1);
+  });
+
+  it("keeps the changes of an aggregate whose transaction did not commit", async () => {
+    const accountStore = config.getAggregateStore(Account, registry);
+    const account = Account.open();
+    await accountStore.save(account);
+    const loaded = await accountStore.load(account.id);
+    loaded!.deposit(1);
+
+    const failing = config.transaction.perform(async (trx) => {
+      await accountStore.save(loaded!, trx);
+      throw new Error("after the save");
+    });
+
+    await expect(failing).rejects.toThrow("after the save");
+    expect(loaded!.changes.length).toBe(1);
+    expect(loaded!.acknowledgedRevision).toBe(0);
+
+    await accountStore.save(loaded!);
+    const fresh = await accountStore.load(account.id);
+    expect(fresh!.balance).toBe(1);
+  });
+
+  it("saves an aggregate loaded outside a transaction whose effect is retried", async () => {
+    const accountStore = config.getAggregateStore(Account, registry);
+    const bank = Bank.new();
+    await bankStore.save(bank);
+    const accounts = [Account.open(), Account.open()];
+    await accountStore.saveAll(accounts);
+    const loaded = await Promise.all(
+      accounts.map((account) => accountStore.load(account.id)),
+    );
+    for (const account of loaded) {
+      account!.deposit(1);
+    }
+
+    const delays = [100, 40];
+    let attempts = 0;
+    await Promise.all(
+      loaded.map((account, index) =>
+        config.transaction.perform(async (trx) => {
+          attempts++;
+          const trxBank = await bankStore.load(bank.id, trx);
+          await new Promise((resolve) => setTimeout(resolve, delays[index]));
+          trxBank!.increment();
+          await accountStore.save(account!, trx);
+          await bankStore.save(trxBank!, trx);
+        }),
+      ),
+    );
+
+    expect(attempts).toBeGreaterThan(2);
+    const fresh = await Promise.all(
+      accounts.map((account) => accountStore.load(account.id)),
+    );
+    expect(fresh.map((account) => account!.balance)).toEqual([1, 1]);
   });
 }

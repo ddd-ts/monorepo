@@ -1,4 +1,5 @@
 import {
+  ConcurrencyError,
   StreamId,
   type ISerializedChange,
   type ISerializedFact,
@@ -8,6 +9,7 @@ import type { ISerializedSavedChange } from "@ddd-ts/core/dist/interfaces/es-eve
 
 import {
   DefaultConverter,
+  DocumentAlreadyExists,
   FirestoreTransaction,
 } from "@ddd-ts/store-firestore";
 import {
@@ -27,12 +29,7 @@ export class FirestoreEventStreamStorageLayer
   ) {}
 
   isLocalRevisionOutdatedError(error: unknown): boolean {
-    return (
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      error.code === 6
-    );
+    return error instanceof ConcurrencyError || DocumentAlreadyExists.is(error);
   }
 
   getCollection(streamId: StreamId) {
