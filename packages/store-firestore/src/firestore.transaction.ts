@@ -3,13 +3,37 @@ import type {
   Transaction as FirebaseTransaction,
 } from "firebase-admin/firestore";
 import {
+  ConcurrencyError,
   TransactionPerformer,
   type Transaction,
   type CommitListener,
+  type RollbackListener,
 } from "@ddd-ts/core";
+
+const GRPC_ALREADY_EXISTS = 6;
+
+/**
+ * A document the transaction creates was written by someone else first. Raised
+ * at commit, so outside the effect: any retry has to run the effect again.
+ */
+export class DocumentAlreadyExists extends ConcurrencyError {
+  constructor(cause: unknown) {
+    super("Document already exists", { cause });
+  }
+
+  static is(error: unknown) {
+    return (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === GRPC_ALREADY_EXISTS
+    );
+  }
+}
 
 export class FirestoreTransaction implements Transaction {
   commitListeners: CommitListener[] = [];
+  rollbackListeners: RollbackListener[] = [];
   constructor(public readonly transaction: FirebaseTransaction) {}
 
   // Returns a value used as the event `revision`, intended as a tiebreaker
@@ -46,12 +70,26 @@ export class FirestoreTransaction implements Transaction {
   async executeCommitListeners() {
     await Promise.all(this.commitListeners.map((cb) => cb()));
   }
+
+  onRollback(callback: RollbackListener) {
+    this.rollbackListeners.push(callback);
+  }
+
+  executeRollbackListeners() {
+    for (const listener of this.rollbackListeners) listener();
+  }
 }
 
 export class FirestoreTransactionPerformer extends TransactionPerformer<FirestoreTransaction> {
   constructor(db: Firestore) {
     super((effect) =>
-      db.runTransaction((trx) => effect(new FirestoreTransaction(trx))),
+      db
+        .runTransaction((trx) => effect(new FirestoreTransaction(trx)))
+        .catch((error: unknown) => {
+          throw DocumentAlreadyExists.is(error)
+            ? new DocumentAlreadyExists(error)
+            : error;
+        }),
     );
   }
 }

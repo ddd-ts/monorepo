@@ -23,6 +23,16 @@ export class InMemoryTransaction {
   async executeCommitListeners() {
     await Promise.all(this.commitListeners.map((cb) => cb()));
   }
+
+  rollbackListeners: (() => void)[] = [];
+
+  onRollback(callback: () => void) {
+    this.rollbackListeners.push(callback);
+  }
+
+  executeRollbackListeners() {
+    for (const listener of this.rollbackListeners) listener();
+  }
 }
 
 export class InMemoryTransactionPerformer extends TransactionPerformer<InMemoryTransaction> {

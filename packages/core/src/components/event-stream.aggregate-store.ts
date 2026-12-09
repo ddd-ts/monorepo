@@ -132,6 +132,10 @@ export abstract class EventStreamAggregateStore<
 
         for (const save of toSave) {
           save.aggregate.acknowledgeChanges();
+          trx.onRollback(() => {
+            save.aggregate.acknowledgedRevision = save.acknowledgedRevision;
+            save.aggregate.changes = [...save.changes];
+          });
         }
 
         await this.snapshotter.saveAll(
@@ -161,7 +165,11 @@ export abstract class EventStreamAggregateStore<
           }),
         );
 
-        return await this.saveAll(pristines, parentTrx, attempts - 1);
+        await this.saveAll(pristines, parentTrx, attempts - 1);
+        for (const save of toSave) {
+          save.aggregate.acknowledgeChanges();
+        }
+        return;
       }
 
       throw error;

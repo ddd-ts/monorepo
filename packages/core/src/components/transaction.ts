@@ -4,9 +4,19 @@ export type TransactionEffect<Result, T extends Transaction = Transaction> = (
 
 export type CommitListener = () => void;
 
+export type RollbackListener = () => void;
+
 export type Transaction = {
   onCommit(listener: CommitListener): void;
   executeCommitListeners(): Promise<void>;
+
+  /**
+   * Called when this attempt does not commit: the database retries the effect
+   * with a new transaction, or the transaction fails. Undoes what the effect
+   * changed in memory for a commit that did not happen.
+   */
+  onRollback(listener: RollbackListener): void;
+  executeRollbackListeners(): void;
 
   /**
    * Each transaction maintains a counter that can be incremented to provide
@@ -27,9 +37,16 @@ export abstract class TransactionPerformer<
   ) {}
 
   async perform<Result>(effect: TransactionEffect<Result, T>) {
-    const [result, trx] = await this.createTransaction(
-      async (trx) => [await effect(trx), trx] as const,
-    );
+    let attempt: T | undefined;
+    const committed = await this.createTransaction(async (trx) => {
+      attempt?.executeRollbackListeners();
+      attempt = trx;
+      return [await effect(trx), trx] as const;
+    }).catch((error: unknown) => {
+      attempt?.executeRollbackListeners();
+      throw error;
+    });
+    const [result, trx] = committed;
     await trx.executeCommitListeners();
     return result;
   }

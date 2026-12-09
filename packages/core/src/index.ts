@@ -30,6 +30,7 @@ export { ConcurrencyError } from "./components/concurrency-error";
 export {
   type Transaction,
   type CommitListener,
+  type RollbackListener,
   type TransactionEffect,
   TransactionPerformer,
 } from "./components/transaction";
