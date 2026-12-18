@@ -146,24 +146,23 @@ export abstract class EventStreamAggregateStore<
         pending = trx;
       });
     } catch (error: unknown) {
-      if (
-        committed ||
-        parentTrx ||
-        !this.streamStore.isLocalRevisionOutdatedError(error)
-      ) {
+      if (committed || !this.streamStore.isLocalRevisionOutdatedError(error)) {
         throw error;
       }
 
-      const matches = await Promise.all(
-        toSave.map(({ streamId, changes, acknowledgedRevision }) =>
-          this.streamStore.matchesAppend(streamId, changes, acknowledgedRevision),
-        ),
-      );
-      if (matches.every(Boolean) && pending) {
-        return pending.executeCommitListeners();
-      }
-      if (matches.some(Boolean)) {
-        throw new Error("Partially committed aggregate save");
+      if (!parentTrx) {
+        const matches = await Promise.all(
+          toSave.map(({ streamId, changes, acknowledgedRevision }) =>
+            this.streamStore.matchesAppend(streamId, changes, acknowledgedRevision),
+          ),
+        );
+        if (matches.every(Boolean)) {
+          if (!pending) throw error;
+          return pending.executeCommitListeners();
+        }
+        if (matches.some(Boolean)) {
+          throw new Error("Partially committed aggregate save");
+        }
       }
 
       if (attempts > 0) {
