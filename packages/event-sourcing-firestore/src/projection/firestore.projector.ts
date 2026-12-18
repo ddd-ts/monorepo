@@ -296,13 +296,39 @@ export class FirestoreProjector {
 
     const errors = [];
 
-    for await (const [attempt, reset] of this.breathe()) {
+    let stalledAt = Cursor.MIN;
+    let failures = 0;
+    for await (const [, reset] of this.breathe()) {
       const source = this.projection.getSource(savedChange);
-      const [status, message] = await this.attempt(
+      const [status, message, failedHead] = await this.attempt(
         source,
         checkpointId,
         target,
       );
+
+      if (!failedHead || failedHead.isAfter(stalledAt)) {
+        stalledAt = failedHead ?? Cursor.MIN;
+        failures = 0;
+      }
+      if (failedHead && ++failures >= this.config.retry.attempts) {
+        const head = await this.getQueueHead(checkpointId);
+        if (!head?.isAfter(stalledAt)) {
+          const error = new Error(
+            `Failed to enqueue for Checkpoint<${checkpointKey}> after ${failures} attempts: ${message}`,
+            { cause: message },
+          );
+          this.logger.error(error.message, {
+            checkpointId: checkpointKey,
+            eventId,
+            attempts: failures,
+            code: message?.code,
+            head: stalledAt.ref,
+          });
+          throw error;
+        }
+        stalledAt = head;
+        failures = 0;
+      }
 
       if (status === Status.DEFERRED) {
         reset();
@@ -356,7 +382,7 @@ export class FirestoreProjector {
         target,
       );
       if (status === Status.DEFERRED) {
-        return [Status.DEFERRED, message] as const;
+        return [Status.DEFERRED, message, headCursor ?? Cursor.MIN] as const;
       }
     }
 
@@ -451,18 +477,12 @@ export class FirestoreProjector {
     });
 
     const result = await this.queue.enqueue(checkpointId, tasks);
+    if (result[0] !== Status.SUCCESS) return result;
 
-    // Prune pending cursors for events covered by this slice.
-    // On SUCCESS all tasks were created; on AlreadyEnqueuedError the batch
-    // failed atomically so we only prune on SUCCESS.
-    const [status] = result;
-    if (status === Status.SUCCESS) {
-      this.prunePendingCursors(
-        checkpointId,
-        tasks.map((t) => t.id),
-      );
-    }
-
+    this.prunePendingCursors(
+      checkpointId,
+      tasks.map((t) => t.id),
+    );
     const checkpointKey = checkpointId.serialize();
     this.logger.debug(
       `enqueued: Checkpoint<${checkpointKey}> added ${tasks.length} tasks to queue`,
@@ -748,6 +768,8 @@ export class FirestoreProjector {
 }
 
 export class AlreadyEnqueuedError extends Error {
+  readonly code = 6;
+
   constructor() {
     super("Tasks already enqueued");
     this.name = "AlreadyEnqueuedError";
