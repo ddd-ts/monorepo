@@ -322,6 +322,8 @@ export class FirestoreProjector {
             eventId,
             attempts: failures,
             code: message?.code,
+            target: target.ref,
+            pending: this.pendingCursors.get(checkpointKey)?.size ?? 0,
             head: stalledAt.ref,
           });
           throw error;

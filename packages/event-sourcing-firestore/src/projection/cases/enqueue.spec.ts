@@ -1,4 +1,4 @@
-import { FirestoreProjector } from "../firestore.projector";
+import { FirestoreProjector, FirestoreQueueStore } from "../firestore.projector";
 import { caseFixture } from "../testkit/case-fixture";
 
 const test = caseFixture("Enqueue", {
@@ -8,7 +8,64 @@ const test = caseFixture("Enqueue", {
   },
 });
 
+class UnavailableQueue extends FirestoreQueueStore {
+  failures = 0;
+
+  override async enqueue(...args: Parameters<FirestoreQueueStore["enqueue"]>) {
+    if (this.failures > 0) {
+      this.failures--;
+      const error = Object.assign(new Error("Unavailable"), { code: 14 });
+      return ["DEFERRED", error] as const;
+    }
+    return super.enqueue(...args);
+  }
+}
+
 test.describe(() => {
+  it("recovers from temporary unavailability with the same handler", async () => {
+    const { events, act, projector, db, assert } = await test.setup();
+    const [account, opened] = events.open(test.name);
+    await act.save(account);
+    const queue = new UnavailableQueue(db);
+    queue.failures = 1;
+    const live = new FirestoreProjector(
+      projector.projection, projector.reader, queue, projector.config,
+    );
+    await live.handle(opened);
+    await assert.cashflow(account.id).toHave({ flow: 0 });
+  });
+
+  it("reports coalesced work when creates are denied until repair", async () => {
+    const { events, act, projector, db, assert } = await test.setup();
+    const [account, opened] = events.open(test.name);
+    const later = account.deposit(100);
+    await act.save(account);
+    const denied = Object.assign(new Error("Permission denied"), { code: 7 });
+    class ReadOnlyQueue extends FirestoreQueueStore {
+      attempts = 0;
+      override async enqueue() {
+        if (++this.attempts === 1) await live.handle(later);
+        return ["DEFERRED", denied] as const;
+      }
+    }
+    const errors: unknown[] = [];
+    const queue = new ReadOnlyQueue(db);
+    const live = new FirestoreProjector(
+      projector.projection, projector.reader, queue, {
+        ...projector.config,
+        logger: { ...console, error: (_, context) => errors.push(context) },
+      },
+    );
+    await expect(live.handle(opened)).rejects.toMatchObject({ cause: denied });
+    expect(queue.attempts).toBe(2);
+    expect(errors).toEqual([
+      expect.objectContaining({ code: 7, pending: 1, target: expect.any(String) }),
+    ]);
+    await projector.catchup(projector.projection.getCheckpointId(opened));
+    await assert.cashflow(account.id).toHave({ flow: 100 });
+  });
+
+
   it("reports a persistent create conflict without announcing a failed batch", async () => {
     const { events, act, projector, projection, queueStore } = await test.setup();
     const [account, opened] = events.open(test.name);
