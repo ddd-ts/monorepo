@@ -1,4 +1,4 @@
-import { Primitive } from "@ddd-ts/shape";
+import { Optional, Primitive } from "@ddd-ts/shape";
 import { EsEvent } from "../makers/es-event";
 import { EsAggregate } from "../makers/es-aggregate";
 import { On } from "../decorators/handlers";
@@ -53,6 +53,8 @@ export function EventStreamAggregateStoreSuite(config: {
   }) {}
 
   class Deposited extends EsEvent("Deposited", {
+    at: Date,
+    reference: Optional(String),
     accountId: AccountId,
     bankId: BankId,
     amount: Number,
@@ -105,7 +107,13 @@ export function EventStreamAggregateStoreSuite(config: {
 
     deposit(amount: number) {
       this.apply(
-        Deposited.new({ accountId: this.id, bankId: this.bankId, amount }),
+        Deposited.new({
+          accountId: this.id,
+          bankId: this.bankId,
+          amount,
+          at: new Date(),
+          reference: undefined,
+        }),
       );
     }
 
