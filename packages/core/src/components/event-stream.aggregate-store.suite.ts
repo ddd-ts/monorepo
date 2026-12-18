@@ -2,6 +2,7 @@ import { Primitive } from "@ddd-ts/shape";
 import { EsEvent } from "../makers/es-event";
 import { EsAggregate } from "../makers/es-aggregate";
 import { On } from "../decorators/handlers";
+import { DetachedEventBus } from "./detached.event-bus";
 import { EventId } from "./event-id";
 import { SerializerRegistry } from "./serializer-registry";
 import { TransactionPerformer } from "./transaction";
@@ -164,6 +165,77 @@ export function EventStreamAggregateStoreSuite(config: {
     const loadedAccount = await accountStore.load(account.id);
     expect(loadedAccount).toEqual(account);
     expect(loadedAccount?.balance).toEqual(0);
+  });
+
+  it("recognizes a committed save even after a later append", async () => {
+    const store = config.getAggregateStore(Account, registry);
+    const account = Account.open();
+    await store.save(account);
+    const retry = (await store.load(account.id))!;
+    account.deposit(10);
+    account.deposit(20);
+    for (const change of account.changes) retry.apply(change);
+    await store.save(account);
+    account.deposit(5);
+    await store.save(account);
+
+    await store.save(retry);
+
+    expect(await store.load(account.id)).toEqual(account);
+    expect(retry.changes).toHaveLength(0);
+    expect(retry.acknowledgedRevision).toBe(2);
+  });
+
+  it("publishes the original revision on recovery after a missed acknowledgement", async () => {
+    const bus = new DetachedEventBus();
+    const published: Deposited[] = [];
+    bus.on(Deposited, async (event) => {
+      published.push(event);
+    });
+    const store = config.getAggregateStore(Account, registry, bus);
+    const account = Account.open();
+    account.deposit(1);
+    account.deposit(2);
+    await config.getAggregateStore(Account, registry).save(account);
+    const retry = (await store.load(account.id))!;
+    account.deposit(3);
+    retry.apply(account.changes[0]);
+    await config.getAggregateStore(Account, registry).save(account);
+
+    await store.save(retry);
+
+    expect(published.map((event) => event.revision)).toEqual([3]);
+    expect(await store.load(account.id)).toEqual(account);
+  });
+
+  it("rejects the same ID with a different payload", async () => {
+    const store = config.getAggregateStore(Account, registry);
+    const account = Account.open();
+    await store.save(account);
+    const retry = (await store.load(account.id))!;
+    account.deposit(10);
+    retry.deposit(20);
+    retry.changes[0].id = account.changes[0].id;
+    await store.save(account);
+
+    await expect(store.save(retry)).rejects.toThrow("Conflicting event");
+    expect(await store.load(account.id)).toEqual(account);
+  });
+
+  it("rejects a partially committed save across streams", async () => {
+    const store = config.getAggregateStore(Account, registry);
+    const first = Account.open();
+    const second = Account.open();
+    await store.saveAll([first, second]);
+    const retry = (await store.load(first.id))!;
+    first.deposit(10);
+    retry.apply(first.changes[0]);
+    await store.save(first);
+    second.deposit(20);
+
+    await expect(store.saveAll([retry, second])).rejects.toThrow();
+    expect(await store.load(first.id)).toEqual(first);
+    expect((await store.load(second.id))!.balance).toBe(0);
   });
 
   it("supports concurrent writes, without transaction", async () => {
