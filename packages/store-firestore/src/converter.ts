@@ -12,6 +12,10 @@ export class DefaultConverter<T extends FirebaseFirestore.DocumentData>
     return toFirestore(modelObject) as FirebaseFirestore.DocumentData;
   }
 
+  canonicalValue(value: unknown): unknown {
+    return toFirestore(value, true);
+  }
+
   public fromFirestore(snapshot: FirebaseFirestore.QueryDocumentSnapshot): T {
     return decodeFirebaseTimestamps(snapshot.data()) as T;
   }
@@ -33,7 +37,7 @@ export class DefaultConverter<T extends FirebaseFirestore.DocumentData>
   }
 }
 
-export function toFirestore<T>(obj: T): T {
+export function toFirestore<T>(obj: T, canonical = false): T {
   if (obj instanceof Date) {
     if (
       "microseconds" in obj &&
@@ -55,19 +59,19 @@ export function toFirestore<T>(obj: T): T {
         Number(nanoseconds),
       ) as unknown as T;
     }
-    return obj;
+    return canonical ? (Timestamp.fromDate(obj) as unknown as T) : obj;
   }
   if (obj instanceof FieldValue || obj?.constructor?.name === "VectorValue") {
     return obj;
   }
   if (Array.isArray(obj)) {
-    return obj.map(toFirestore) as unknown as T;
+    return obj.map((item) => toFirestore(item, canonical)) as unknown as T;
   }
   if (obj instanceof Object) {
     return Object.entries(obj).reduce(
       (map, [key, value]) => {
         if (value !== undefined) {
-          map[key] = toFirestore(value);
+          map[key] = toFirestore(value, canonical);
         }
         return map;
       },

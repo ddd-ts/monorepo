@@ -13,6 +13,8 @@ import { StreamId } from "./stream-id";
 import type { Transaction } from "./transaction";
 
 export interface EventStreamStorageLayer {
+  canonicalPayload?(payload: unknown): unknown;
+
   isLocalRevisionOutdatedError(error: unknown): boolean;
 
   append(
@@ -79,6 +81,10 @@ export class EventStreamStore<Event extends IEsEvent> {
     return saved;
   }
 
+  private canonicalPayload(payload: unknown) {
+    return this.storageLayer.canonicalPayload?.(payload) ?? payload;
+  }
+
   async matchesAppend(
     streamId: StreamId,
     changes: Event[],
@@ -98,7 +104,10 @@ export class EventStreamStore<Event extends IEsEvent> {
           fact.id !== change.id ||
           fact.name !== change.name ||
           fact.version !== change.version ||
-          !isDeepStrictEqual(fact.payload, change.payload)
+          !isDeepStrictEqual(
+            this.canonicalPayload(fact.payload),
+            this.canonicalPayload(change.payload),
+          )
         ) {
           throw new Error("Conflicting event with the same ID");
         }

@@ -26,6 +26,10 @@ export class FirestoreEventStreamStorageLayer
     public readonly converter = new DefaultConverter(),
   ) {}
 
+  canonicalPayload(payload: unknown) {
+    return this.converter.canonicalValue(payload);
+  }
+
   isLocalRevisionOutdatedError(error: unknown): boolean {
     return (
       typeof error === "object" &&
