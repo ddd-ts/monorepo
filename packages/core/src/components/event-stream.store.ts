@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type {
   IEsEvent,
   IFact,
@@ -76,6 +77,39 @@ export class EventStreamStore<Event extends IEsEvent> {
     });
 
     return saved;
+  }
+
+  async matchesAppend(
+    streamId: StreamId,
+    changes: Event[],
+    expectedRevision: number,
+  ) {
+    const first = expectedRevision + 1;
+    const ids = new Set(changes.map((change) => change.id.serialize()));
+    let matches = 0;
+    for await (const fact of this.storageLayer.read(streamId, first)) {
+      const index = fact.revision - first;
+      if (index >= changes.length) break;
+      if (ids.has(fact.id)) {
+        const change: ISerializedChange = await this.serializer.serialize(
+          changes[index],
+        );
+        if (
+          fact.id !== change.id ||
+          fact.name !== change.name ||
+          fact.version !== change.version ||
+          !isDeepStrictEqual(fact.payload, change.payload)
+        ) {
+          throw new Error("Conflicting event with the same ID");
+        }
+        matches++;
+      }
+      if (index === changes.length - 1) break;
+    }
+    if (matches && matches !== changes.length) {
+      throw new Error("Partially committed event stream append");
+    }
+    return matches === changes.length;
   }
 
   async *read(streamId: StreamId, from?: number) {

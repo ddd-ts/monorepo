@@ -119,8 +119,13 @@ export abstract class EventStreamAggregateStore<
       return;
     }
 
+    let committed = false;
+    let pending: Transaction | undefined;
     try {
       await this.transaction.performWith(parentTrx, async (trx) => {
+        trx.onCommit(() => {
+          committed = true;
+        });
         for (const save of toSave) {
           await this.streamStore.append(
             save.streamId,
@@ -138,14 +143,30 @@ export abstract class EventStreamAggregateStore<
           toSave.map((save) => save.aggregate),
           trx,
         );
+        pending = trx;
       });
     } catch (error: unknown) {
-      const isOutdated = this.streamStore.isLocalRevisionOutdatedError(error);
-      const hasAttempts = attempts > 0;
+      if (
+        committed ||
+        parentTrx ||
+        !this.streamStore.isLocalRevisionOutdatedError(error)
+      ) {
+        throw error;
+      }
 
-      const shouldRetry = isOutdated && hasAttempts;
+      const matches = await Promise.all(
+        toSave.map(({ streamId, changes, acknowledgedRevision }) =>
+          this.streamStore.matchesAppend(streamId, changes, acknowledgedRevision),
+        ),
+      );
+      if (matches.every(Boolean) && pending) {
+        return pending.executeCommitListeners();
+      }
+      if (matches.some(Boolean)) {
+        throw new Error("Partially committed aggregate save");
+      }
 
-      if (shouldRetry) {
+      if (attempts > 0) {
         const pristines = await Promise.all(
           toSave.map(async ({ aggregate, changes }) => {
             const pristine = await this.loadForce(aggregate.id);
